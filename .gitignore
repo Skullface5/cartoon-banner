@@ -1,0 +1,7 @@
+node_modules/
+out/
+pick/
+*.mp4
+voice/*.onnx
+voice/*.json
+audio/*.wav

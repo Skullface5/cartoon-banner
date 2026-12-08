@@ -1,0 +1,68 @@
+name: Cartoon banner stills (2560x1440)
+
+on:
+  workflow_dispatch:
+    inputs:
+      windows:
+        description: "frame windows START-END,START-END (each >=20 frames; the middle is kept)"
+        default: "190-210,740-760,1640-1660"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  stills:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install Node deps
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Ensure Chrome
+        run: npx remotion browser ensure
+      - name: Render still windows
+        run: |
+          mkdir -p out
+          i=0
+          IFS=',' read -ra WS <<< "${{ inputs.windows }}"
+          for w in "${WS[@]}"; do
+            i=$((i+1))
+            S=${w%-*}; E=${w#*-}
+            echo "window $i: frames $S-$E" | tee -a "$GITHUB_STEP_SUMMARY"
+            npx remotion render src/index.ts BannerStill "out/w$i" \
+              --frames="$S-$E" --sequence --image-format=png \
+              --gl=swangle --concurrency=2 --log=error --timeout=180000
+          done
+          echo "--- rendered files ---"
+          find out -name '*.png' | sort | head -80
+      - name: Pick middle frame per window + verify not blank
+        run: |
+          python3 -m pip install --disable-pip-version-check --quiet pillow
+          python3 - <<'PY'
+          import glob, os, shutil
+          from PIL import Image, ImageStat
+          os.makedirs("pick", exist_ok=True)
+          for d in sorted(glob.glob("out/w*")):
+              pngs = sorted(glob.glob(os.path.join(d, "*.png")))
+              if not pngs:
+                  print("NO FRAMES in", d); continue
+              mid = pngs[len(pngs)//2]
+              im = Image.open(mid).convert("RGB")
+              stat = ImageStat.Stat(im)
+              sd = sum(stat.stddev)/3
+              print(f"{d}: {len(pngs)} frames, mid={os.path.basename(mid)} size={im.size} stddev={sd:.1f} {'BLANK!' if sd < 3 else 'ok'}")
+              tag = os.path.basename(d)
+              shutil.copy(mid, f"pick/{tag}-center.png")
+              prev = im.copy(); prev.thumbnail((1280, 720)); prev.save(f"pick/{tag}-preview.jpg", quality=90)
+          PY
+      - name: Upload banner frames
+        uses: actions/upload-artifact@v4
+        with:
+          name: banner-frames
+          path: pick/*
+          retention-days: 14
